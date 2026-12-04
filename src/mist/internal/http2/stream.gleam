@@ -141,18 +141,18 @@ pub fn new(
 
 pub fn make_request(
   headers: List(Header),
-  req: Request(Connection),
-) -> Result(Request(Connection), Nil) {
+  req: Request(body),
+) -> Result(Request(body), Nil) {
   case headers {
     [] -> Ok(req)
-    [#("method", method), ..rest] -> {
+    [#(":method", method), ..rest] -> {
       method
       |> ghttp.parse_method
       |> result.replace_error(Nil)
       |> result.map(request.set_method(req, _))
       |> result.try(make_request(rest, _))
     }
-    [#("scheme", scheme), ..rest] -> {
+    [#(":scheme", scheme), ..rest] -> {
       scheme
       |> ghttp.scheme_from_string
       |> result.replace_error(Nil)
@@ -160,8 +160,8 @@ pub fn make_request(
       |> result.try(make_request(rest, _))
     }
     // TODO
-    [#("authority", _authority), ..rest] -> make_request(rest, req)
-    [#("path", path), ..rest] -> {
+    [#(":authority", _authority), ..rest] -> make_request(rest, req)
+    [#(":path", path), ..rest] -> {
       path
       |> string.split_once(on: "?")
       |> result.map(fn(split) {
