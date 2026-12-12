@@ -612,9 +612,11 @@ fn internal_to_public_ws_message(
   }
 }
 
-/// Upgrade a request to handle websockets. If the request is
-/// malformed, or the websocket process fails to initialize, an empty
-/// 400 response will be sent to the client.
+/// Upgrade a request to handle websockets. If the upgrade request is
+/// malformed, an empty 400 response will be sent to the client. Once the 101
+/// Switching Protocols response has been sent, initialization failures send a
+/// WebSocket 1011 close frame and close the connection, and socket handoff
+/// failures close the connection cleanly.
 ///
 /// The `on_init` method will be called when the actual WebSocket process
 /// is started, and the return value is the initial state and an optional
@@ -647,6 +649,8 @@ pub fn websocket(
   let transport = request.body.transport
   case http.upgrade(socket, transport, extensions, request) {
     Ok(_nil) -> {
+      let caller = process.self()
+      let handoff_reply = process.new_subject()
       let start = fn() {
         websocket.initialize_connection(
           on_init,
@@ -655,18 +659,26 @@ pub fn websocket(
           socket,
           transport,
           extensions,
+          caller,
+          handoff_reply,
         )
       }
 
       let factory_supervisor = factory.get_by_name(request.body.factory_name)
-      case factory.start_child(factory_supervisor, start) {
-        Ok(started) -> {
-          let assert Ok(_) =
-            transport.controlling_process(transport, socket, started.data)
-          websocket.set_active(transport, socket)
+      case
+        exception.rescue(fn() { factory.start_child(factory_supervisor, start) })
+      {
+        Ok(Ok(started)) -> {
+          let _ =
+            websocket.handoff_socket(
+              socket,
+              transport,
+              started.data,
+              handoff_reply,
+            )
           response.new(200) |> response.set_body(Websocket)
         }
-        Error(start_error) -> {
+        Ok(Error(start_error)) -> {
           let msg = case start_error {
             actor.InitTimeout -> "init timed out"
             actor.InitFailed(reason) -> "init failed: " <> reason
@@ -675,20 +687,30 @@ pub fn websocket(
             // TODO:  provide reason maybe???
             actor.InitExited(process.Abnormal(..)) -> "init exited abnormally"
           }
-          logging.log(
-            logging.Error,
-            "Failed to start WebSocket process: " <> msg,
-          )
-          response.new(400)
-          |> response.set_body(Bytes(bytes_tree.new()))
+          fail_post_upgrade_start(socket, transport, msg)
         }
+        Error(err) ->
+          fail_post_upgrade_start(socket, transport, string.inspect(err))
       }
     }
-    Error(_reason) -> {
+    Error(http.InvalidUpgrade) -> {
       response.new(400)
       |> response.set_body(Bytes(bytes_tree.new()))
     }
+    Error(http.UpgradeSendFailed) -> {
+      let _ = transport.close(transport, socket)
+      response.new(200) |> response.set_body(Websocket)
+    }
   }
+}
+
+fn fail_post_upgrade_start(
+  socket: glisten.Socket,
+  transport: transport.Transport,
+  msg: String,
+) -> Response(ResponseData) {
+  websocket.send_unexpected_close(socket, transport, msg)
+  response.new(200) |> response.set_body(Websocket)
 }
 
 pub type WebsocketConnection =

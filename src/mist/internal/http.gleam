@@ -523,16 +523,20 @@ pub fn upgrade_socket(
   }
 }
 
-// TODO: improve this error type
+pub type UpgradeError {
+  InvalidUpgrade
+  UpgradeSendFailed
+}
+
 pub fn upgrade(
   socket: Socket,
   transport: Transport,
   extensions: List(String),
   req: Request(Connection),
-) -> Result(Nil, Nil) {
+) -> Result(Nil, UpgradeError) {
   use resp <- result.try(
     upgrade_socket(req, extensions)
-    |> result.replace_error(Nil),
+    |> result.replace_error(InvalidUpgrade),
   )
 
   use _sent <- result.try(
@@ -541,7 +545,7 @@ pub fn upgrade(
     |> maybe_keep_alive
     |> encoder.to_bytes_tree("1.1")
     |> transport.send(transport, socket, _)
-    |> result.replace_error(Nil),
+    |> result.replace_error(UpgradeSendFailed),
   )
 
   Ok(Nil)
